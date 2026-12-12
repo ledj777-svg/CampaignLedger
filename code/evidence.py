@@ -1,11 +1,12 @@
 """Read-only campaign tools. Snapshots replace earlier reports for one delivery."""
+
+import re
+import sqlite3
 from collections import defaultdict
 from contextlib import closing
 from datetime import date
 from functools import lru_cache
 from pathlib import Path
-import re
-import sqlite3
 
 
 @lru_cache(maxsize=3)
@@ -13,10 +14,14 @@ def _catalog(root):
     """Index immutable input tables once. Copies returned to callers may be annotated."""
     tables = {}
     for table, key in (
-        ("ads", "ad_id"), ("case_scopes", "case_id"), ("delivery_report", "scope_id"),
-        ("outcome_reports", "delivery_id"), ("secondary_reports", "delivery_id"),
-        ("ad_limits", "scope_id"), ("ab_tests", "delivery_id"),
-        ("video_segment_metrics", "delivery_id")
+        ("ads", "ad_id"),
+        ("case_scopes", "case_id"),
+        ("delivery_report", "scope_id"),
+        ("outcome_reports", "delivery_id"),
+        ("secondary_reports", "delivery_id"),
+        ("ad_limits", "scope_id"),
+        ("ab_tests", "delivery_id"),
+        ("video_segment_metrics", "delivery_id"),
     ):
         index = defaultdict(list)
         url = (root / (table + ".sqlite")).as_uri() + "?mode=ro"
@@ -57,19 +62,30 @@ def _delivery(tables, record, request, peer):
         return [dict(x) for x in tables[table].get(did, ()) if x["reported_on"] <= cutoff]
 
     reports = published("outcome_reports")
-    applicable = [x for x in reports if x["stage"] == "outcome"
-                  and (peer or x["event"] == request["success_event"])
-                  and not (x["measurement_definition"] or "").lower().startswith(
-                      ("operational dashboard", "dashboard placeholder", "provisional "))]
+    applicable = [
+        x
+        for x in reports
+        if x["stage"] == "outcome"
+        and (peer or x["event"] == request["success_event"])
+        and not (x["measurement_definition"] or "")
+        .lower()
+        .startswith(("operational dashboard", "dashboard placeholder", "provisional "))
+    ]
     outcome = _latest(applicable)
     audits = published("secondary_reports")
     secondary = _latest(x for x in audits if peer or x["metric"] == request["secondary_metric"])
     live = _latest(x for x in audits if x["metric"] == "live_mode_misrouting_rate")
-    return dict(record, outcome=outcome, secondary=secondary, live_mode=live,
-                outcome_status=_status(outcome, "count", cutoff),
-                secondary_status=_status(secondary, "numerator", cutoff),
-                funnel=[x for x in reports if x["stage"] == "funnel"],
-                tests=published("ab_tests"), segments=published("video_segment_metrics"))
+    return dict(
+        record,
+        outcome=outcome,
+        secondary=secondary,
+        live_mode=live,
+        outcome_status=_status(outcome, "count", cutoff),
+        secondary_status=_status(secondary, "numerator", cutoff),
+        funnel=[x for x in reports if x["stage"] == "funnel"],
+        tests=published("ab_tests"),
+        segments=published("video_segment_metrics"),
+    )
 
 
 def _unit_value(request, candidate):
@@ -96,8 +112,11 @@ def _summarize(request, candidate):
     unit_value = _unit_value(request, candidate)
 
     def status(field):
-        return next(s for s in ("unavailable", "pending", "partial_window", "confirmed")
-                    if any(d[field] == s for d in ds))
+        return next(
+            s
+            for s in ("unavailable", "pending", "partial_window", "confirmed")
+            if any(d[field] == s for d in ds)
+        )
 
     ps = status("outcome_status")
     count = sum(d["outcome"]["count"] for d in ds) if ps == "confirmed" else None
@@ -111,8 +130,12 @@ def _summarize(request, candidate):
             value = round(count * unit_value - spend, 2)
         else:
             ps = "unavailable"
-    primary = dict(name=objective, value=value, status=ps,
-                   unit="count" if objective == "max_confirmed_outcomes" else "USD")
+    primary = dict(
+        name=objective,
+        value=value,
+        status=ps,
+        unit="count" if objective == "max_confirmed_outcomes" else "USD",
+    )
 
     ss = status("secondary_status")
     op, ceiling = request["secondary_operator"], float(request["secondary_limit_pct"])
@@ -127,52 +150,93 @@ def _summarize(request, candidate):
     name = request["secondary_metric"]
     if peer and ds[0]["secondary"]:
         name = ds[0]["secondary"]["metric"]
-    secondary = dict(name=name, value=rate, unit="percent", status=ss,
-                     operator=op, limit=ceiling, meets_limit=meets,
-                     numerator=num, denominator=den)
+    secondary = dict(
+        name=name,
+        value=rate,
+        unit="percent",
+        status=ss,
+        operator=op,
+        limit=ceiling,
+        meets_limit=meets,
+        numerator=num,
+        denominator=den,
+    )
     # A pending fixed-cohort audit can sometimes prove authorization without
     # asserting that the final observed rate is known.
     handoff = re.search(r"records (\d+) misroutes? among the (\d+) adjudicated", request["question"])
     if handoff and ss == "pending" and den and "worst-case" in request["question"]:
         known, reviewed = map(int, handoff.groups())
         high = known + den - reviewed
-        secondary.update(best_case_pct=100 * known / den, worst_case_pct=100 * high / den,
-                         max_additional_misroutes=int(ceiling * den // 100) - known,
-                         meets_limit=100 * high <= ceiling * den)
-    clean = all(_status(d["live_mode"], "numerator", request["as_of"]) == "confirmed"
-                and d["live_mode"]["numerator"] == 0 for d in ds)
-    candidate.update(primary=primary, secondary=secondary, spend=spend, count=count,
-                     numerator=num, denominator=den, unit_value=unit_value, live_mode_ok=clean)
+        secondary.update(
+            best_case_pct=100 * known / den,
+            worst_case_pct=100 * high / den,
+            max_additional_misroutes=int(ceiling * den // 100) - known,
+            meets_limit=100 * high <= ceiling * den,
+        )
+    clean = all(
+        _status(d["live_mode"], "numerator", request["as_of"]) == "confirmed"
+        and d["live_mode"]["numerator"] == 0
+        for d in ds
+    )
+    candidate.update(
+        primary=primary,
+        secondary=secondary,
+        spend=spend,
+        count=count,
+        numerator=num,
+        denominator=den,
+        unit_value=unit_value,
+        live_mode_ok=clean,
+    )
 
 
 def _references(request, candidates):
     notes = {}
-    notes[request["case_id"]] = (f"${request['budget_usd']} for {request['objective']} through "
-                                 f"{request['as_of']}, {request['secondary_metric']} "
-                                 f"{request['secondary_operator']} {request['secondary_limit_pct']}%.")
-    notes[request["campaign_id"]] = f"Campaign brief and qualification rule for {request['success_event']}."
+    notes[request["case_id"]] = (
+        f"${request['budget_usd']} for {request['objective']} through "
+        f"{request['as_of']}, {request['secondary_metric']} "
+        f"{request['secondary_operator']} {request['secondary_limit_pct']}%."
+    )
+    notes[request["campaign_id"]] = (
+        f"Campaign brief and qualification rule for {request['success_event']}."
+    )
     for c in candidates:
         s, a = c["scope"], c["ad"]
-        room = (f"Eligible up to ${s['max_spend_usd']}." if s["max_spend_usd"] is not None
-                else "Eligible with no separate scope ceiling.")
-        notes[s["scope_id"]] = (f"{s['region']}, {s['channel']}, {s['language'] or 'language unspecified'}. " +
-                                (room if c["eligible"] else "Outside rollout."))
-        notes[a["ad_id"]] = f"{a['brand']} {a['ad_source']} creative, CTA {a['cta']}."
+        room = (
+            f"Eligible up to ${s['max_spend_usd']}."
+            if s["max_spend_usd"] is not None
+            else "Eligible with no separate scope ceiling."
+        )
+        notes[s["scope_id"]] = (
+            f"{s['region']}, {s['channel']}, {s['language'] or 'language unspecified'}. "
+            + (room if c["eligible"] else "Outside rollout.")
+        )
+        notes[a["ad_id"]] = f"{a['brand']} {a['ad_source']} creative, CTA {a['cta'] or 'unspecified'}."
         for lim in c["limits"]:
-            cap = f"cap ${lim['max_spend_usd']}" if lim["max_spend_usd"] is not None else "no explicit dollar cap"
+            cap = (
+                f"cap ${lim['max_spend_usd']}"
+                if lim["max_spend_usd"] is not None
+                else "no explicit dollar cap"
+            )
             notes[lim["limit_id"]] = f"{a['ad_id']} at {s['scope_id']}, {cap}. {lim['reason'] or ''}"
         for d in c["deliveries"]:
             did = d["delivery_id"]
-            notes[did] = (f"{a['ad_id']} at {s['scope_id']} on {d['delivery_date']}, "
-                          f"${d['spend_usd']}, {d['clicks']} clicks on {d['impressions']} impressions.")
+            notes[did] = (
+                f"{a['ad_id']} at {s['scope_id']} on {d['delivery_date']}, "
+                f"${d['spend_usd']}, {d['clicks']} clicks on {d['impressions']} impressions."
+            )
             for x in d["funnel"] + ([d["outcome"]] if d["outcome"] else []):
                 count = x["count"] if x["count"] is not None else "pending"
-                notes[x["report_id"]] = f"{did} {x['stage']} {x['event']} = {count}. " + (x["measurement_definition"] or "")
+                notes[x["report_id"]] = f"{did} {x['stage']} {x['event']} = {count}. " + (
+                    x["measurement_definition"] or ""
+                )
             for x in (d["secondary"], d["live_mode"]):
                 if x:
                     n = x["numerator"] if x["numerator"] is not None else "pending"
                     due = f" Due {x['settles_on']}." if x["settles_on"] else ""
-                    notes[x["report_id"]] = f"{did} {x['metric']} {n}/{x['denominator']} over {x['window_days']} days.{due}"
+                    notes[x["report_id"]] = (
+                        f"{did} {x['metric']} {n}/{x['denominator']} over {x['window_days']} days.{due}"
+                    )
             for t in d["tests"]:
                 notes.setdefault(t["comparison_id"], "Observed assignments and contrasts. ")
                 notes[t["comparison_id"]] += f"{t['arm_id']} {did}. "
@@ -195,17 +259,29 @@ def retrieve(request_dict, dataset_path):
             peer = ad["ad_source"] == "peer"
             if ad["campaign_id"] != campaign or record["delivery_date"] > cutoff:
                 continue
-            if scope["case_id"] is None and not (peer and (
-                record["delivery_id"] in named or
-                ad["brand"].casefold() in req["question"].casefold()
-            )):
+            if scope["case_id"] is None and not (
+                peer
+                and (
+                    record["delivery_id"] in named
+                    or ad["brand"].casefold() in req["question"].casefold()
+                )
+            ):
                 continue
             if (sid, aid) not in groups:
-                limit = _latest(l for l in tables["ad_limits"].get(sid, []) if l["ad_id"] == aid
-                                and l["reported_on"] <= cutoff and l["effective_on"] <= cutoff)
-                groups[sid, aid] = dict(scope_id=sid, scope=dict(scope), ad_id=aid, ad=dict(ad),
-                                        eligible=bool(scope["eligible"]) and not peer,
-                                        deliveries=[], limits=[dict(limit)] if limit else [])
+                limit = _latest(
+                    l
+                    for l in tables["ad_limits"].get(sid, [])
+                    if l["ad_id"] == aid and l["reported_on"] <= cutoff and l["effective_on"] <= cutoff
+                )
+                groups[sid, aid] = dict(
+                    scope_id=sid,
+                    scope=dict(scope),
+                    ad_id=aid,
+                    ad=dict(ad),
+                    eligible=bool(scope["eligible"]) and not peer,
+                    deliveries=[],
+                    limits=[dict(limit)] if limit else [],
+                )
             groups[sid, aid]["deliveries"].append(_delivery(tables, record, req, peer))
     candidates = list(groups.values())
     for c in candidates:
@@ -218,8 +294,11 @@ def benchmark(request, evidence):
     named = re.search(r"(delivery_\d+) as the reference extract", request["question"], re.I)
     if not named:
         return ""
-    rows = [(c, d, {x["event"]: x for x in d["funnel"]})
-            for c in evidence["candidates"] for d in c["deliveries"]]
+    rows = [
+        (c, d, {x["event"]: x for x in d["funnel"]})
+        for c in evidence["candidates"]
+        for d in c["deliveries"]
+    ]
     ref = next((x for x in rows if x[1]["delivery_id"] == named[1]), None)
     base = next((x for x in rows if x[0]["eligible"] and "outbound_click" in x[2]), None)
     if not ref or not base:
@@ -227,23 +306,45 @@ def benchmark(request, evidence):
 
     def describe(row):
         c, d, funnel = row
-        event = next((e for e in ("outbound_click", "landing_engaged_session",
-                                  "engagement_interaction") if e in funnel), None)
+        event = next(
+            (
+                e
+                for e in ("outbound_click", "landing_engaged_session", "engagement_interaction")
+                if e in funnel
+            ),
+            None,
+        )
         if not event:
             return "Missing engagement report.", None, None, None
         report = funnel[event]
-        label = {"outbound_click": "paid outbound clicks per impression",
-                 "landing_engaged_session": "engaged sessions per landing session (partial final day)",
-                 "engagement_interaction": "interactions including reactions per impression"}[event]
+        label = {
+            "outbound_click": "paid outbound clicks per impression",
+            "landing_engaged_session": "engaged sessions per landing session (partial final day)",
+            "engagement_interaction": "interactions including reactions per impression",
+        }[event]
         n = report["count"]
-        den = (funnel["landing_page_session"]["count"] if event == "landing_engaged_session"
-               else d["impressions"])
+        den = (
+            funnel["landing_page_session"]["count"]
+            if event == "landing_engaged_session"
+            else d["impressions"]
+        )
         dates = re.findall(r"\d{4}-\d{2}-\d{2}", report["measurement_definition"] or "")
-        days = (date.fromisoformat(dates[1]) - date.fromisoformat(dates[0])).days + 1 if len(dates) == 2 else None
+        days = (
+            (date.fromisoformat(dates[1]) - date.fromisoformat(dates[0])).days + 1
+            if len(dates) == 2
+            else None
+        )
         rate = 100 * n / den if den and n is not None else None
         pct = f"{rate:.2f}%" if rate is not None else "unavailable"
-        return (f"{c['ad']['brand']} {d['delivery_id']} ({' to '.join(dates)}) "
-                f"had {n}/{den} {label}, {pct}."), event, rate, days
+        return (
+            (
+                f"{c['ad']['brand']} {d['delivery_id']} ({' to '.join(dates)}) "
+                f"had {n}/{den} {label}, {pct}."
+            ),
+            event,
+            rate,
+            days,
+        )
 
     source, event, past, days = describe(ref)
     current, _, now, current_days = describe(base)
@@ -251,10 +352,14 @@ def benchmark(request, evidence):
         verdict = "Reject the benchmark because the event definitions or coverage differ."
     elif ref[0]["scope"]["channel"] != base[0]["scope"]["channel"]:
         verdict = "Reject the pooled placement rate because it mixes channels."
-    elif any(ref[0]["scope"][k] != base[0]["scope"][k] for k in
-             ("platform", "country", "region", "audience", "device", "os", "language", "age_band")):
+    elif any(
+        ref[0]["scope"][k] != base[0]["scope"][k]
+        for k in ("platform", "country", "region", "audience", "device", "os", "language", "age_band")
+    ):
         verdict = "Reject the benchmark because the delivery populations differ."
     else:
-        verdict = (f"Audience, placement and {days}-day definitions match. Use the reference "
-                   f"as a descriptive CTR benchmark ({past - now:+.2f} percentage points vs current).")
+        verdict = (
+            f"Audience, placement and {days}-day definitions match. Use the reference "
+            f"as a descriptive CTR benchmark ({past - now:+.2f} percentage points vs current)."
+        )
     return f"{source} {current} {verdict} Engagement alone cannot justify outcome spend."

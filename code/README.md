@@ -30,6 +30,12 @@ Sample mode writes separate sample_output.csv and sample_eval/ and loads worked 
 5. Reconstruct assigned arms, isolate copy or language changes only when supported, and distinguish refills from an original cohort. Proposed experiments have separate media, setup, enrollment and reporting checks where supplied. They never consume today's rollout balance.
 6. An independent replay reads CSV, traces and the original tables. It checks source membership, latest reports, metric math, selected caps, higher-yield alternatives for ordinary flexible plans, guardrails, comparison arms, citation alignment and test feasibility. The sample comparison tests allocation amounts by variant and scope.
 
+## Coverage and peer selection
+
+The encoder also ranks unique peer captions against a query combining the brief and the request. A similarity score selects one source for inspiration. A separate check of definitions, populations, channels and time windows determines whether a named comparison can support a performance benchmark. No peer can receive funds.
+
+The trace keeps closed scopes for reproducibility. The decision table includes eligible alternatives and campaign ads needed to reconstruct registered arms, including ineligible refills. The evaluator independently enumerates scoped deliveries, binds brief hashes to campaign IDs and verifies that frame observations fall within reported playback windows. Sample checks include exact placement membership, metrics within rounding tolerance, comparison counts by status and budget allocation amounts. Additional tests perturb the delivery set, campaign brief, media files, timestamps and peer attribution.
+
 ## Boundaries
 
 This is a batch decision aid for the supplied data contract. Historical yield is a planning assumption. Changing response curves, unrelated inventories, new contract wording or different measurement rules require validation. Language templates, annotated visual cues and time anchors are inventory-specific. OCR and quantized encoder scores can vary across builds. The evaluator checks consistency and provenance, not every natural-language inference or the causal effect of an edit. A human should review creative clearance and forecasts before real spending. No real media account, payments, hosted inference or user-facing web service is connected.
