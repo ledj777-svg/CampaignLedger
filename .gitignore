@@ -1,0 +1,14 @@
+dataset/
+*.csv
+*.zip
+*.tmp
+*.jsonl
+*.onnx
+*.sqlite
+.env*
+.venv/
+__pycache__/
+sample_eval/
+code/evaluation/*.md
+log.txt
+agent-trace/
