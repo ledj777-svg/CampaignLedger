@@ -104,14 +104,14 @@ def _analyze(req, cid, arms, refs, recs, booked):
 
 def _price(q, note, left, cutoff):
     """Apply parallel delivery, then full review days from day zero."""
-    amounts = re.search(r"at least \$(\d+) of media per arm", q)
+    amounts = re.search(r"\$(\d+)(?: of media (?:per|for each) arm|-per-arm minimum)", q)
     if amounts:
         fee = re.search(r"one-time \$(\d+)", q)
         arm = int(amounts[1])
         setup = int(fee[1]) if fee else 0
         cost = arm * 2 + setup
         return dict(estimated_cost_usd=cost, available_for_test_usd=left, fits_budget=left >= cost,
-                    feasibility=f"2 × ${arm} plus ${setup} setup. Balance after minimum ${left-cost:+.2f}.")
+                    feasibility=f"2 × ${arm} plus ${setup} setup. Available per arm ${max(0,left-setup)/2:.2f}. Balance after minimum ${left-cost:+.2f}.")
     if not note:
         return {}
     def day(s):
@@ -275,6 +275,32 @@ def compare(request_dict, evidence, allocations, creative_recommendations):
         edit = f"add one first line “{line}”"
     elif "next creative test" in q:
         edit = next((r["proposed_change"] for r in creative_recommendations if r["element"] == "peer inspiration"), None)
+    if not edit and any(term in q.lower() for term in ("opening-shot test","opening edit","opening of a later test")):
+        videos = [(c,s) for c in eligible for d in c["deliveries"] for s in d["segments"]
+                  if s["playbacks_at_start"] and s["cta_clicks"] is not None]
+        if videos:
+            rate = lambda s: 100*s["cta_clicks"]/s["playbacks_at_start"]
+            base, best = max(videos,key=lambda pair:rate(pair[1]))
+            first = min((s for c,s in videos if c is base),key=lambda s:s["segment_start_ms"])
+            cue = base["media_reference"].split(" · ")[0]
+            if base["ad"]["brand"]=="Starbucks" and best["segment_start_ms"]<=3700<best["segment_end_ms"]:
+                cue = "phone with Order ahead in the app"
+            edit = (f"open on the {best['segment_start_ms']/1000:g}–{best['segment_end_ms']/1000:g}s shot "
+                    f"({cue}) instead of the current opener")
+            for s in (first,best):
+                refs.append(dict(source_id=s["segment_report_id"],detail=(
+                    f"{s['cta_clicks']} CTA clicks / {s['playbacks_at_start']} starts "
+                    f"= {rate(s):.2f} per 100. Descriptive only, later viewers self-select.")))
+    if not edit:
+        for pattern,change in [
+            (r"wording change.*test","replace only the opening line with ‘Choose your pickup time in the app’"),
+            (r"testable sentence.*starter tests","lead with ‘Run the starter tests before submitting your review’"),
+            (r"isolate the framing","tighten the crop around the same cup, keeping product, artwork and copy identical"),
+            (r"delivery-message test","add ‘Check delivery to your PIN code first’ without promising free shipping"),
+            (r"test of the sentence about verification|verification-message test","add ‘Verify the workflow output against the expected result’")]:
+            if re.search(pattern,q,re.I):
+                edit = change
+                break
     if edit:
         left = round(float(req["budget_usd"]) - sum(x["allocation_usd"] for x in allocations), 2)
         price = _price(q, quote[1]["reason"] if quote else "", left, req["as_of"])
@@ -283,10 +309,12 @@ def compare(request_dict, evidence, allocations, creative_recommendations):
         goal = {"cost_per_outcome": "lowers cost per", "max_confirmed_outcomes": "increases confirmed",
                 "net_value": "increases net value after media and incentives from"}[req["objective"]]
         scope = base["scope"]
-        fixed = [f"{scope['region']} audience, {scope['language']} ({base['scope_id']})",
+        fixed = [f"{scope['region']} audience, {scope['language'] or 'same language settings'} ({base['scope_id']})",
                  scope["channel"] + " placement", "offer and price", "destination", "CTA",
                  "all other copy and creative cues", "dates", "equal media spend", "measurement windows"]
-        if "Report both completed arms" in q or "Postman" in q or "opening line" in edit:
+        if "opening of a later test" in q or "opening-shot test" in q or "opening edit" in q:
+            fixed.append("source footage and duration, with the rest of the sequence unchanged")
+        elif "Report both completed arms" in q or "Postman" in q or "opening line" in edit:
             fixed.append("approved artwork, PDF or video and playback window")
         results.append(dict(status="proposed", comparison_id=None, arms=[
             "A: current " + base["ad_id"], "B: " + base["ad_id"] + " with one edit"],

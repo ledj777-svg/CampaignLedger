@@ -226,9 +226,15 @@ def recommend(request_dict, evidence, allocations, dataset_path):
                       + request_dict["success_event"].replace("_"," ") + " step. Keep the CTA and omit peer terms.")
         if paid and "wording change" in request_dict["question"]:
             action += " For a future copy test try “Choose your pickup time in the Starbucks app.”"
+        def display(metric):
+            value = metric["value"]
+            if value is None:
+                return metric["status"]
+            suffix = "%" if metric["unit"]=="percent" else " "+metric["unit"]
+            return f"{value:.2f}{suffix} ({metric['status']})"
         why = ("Peer inspiration only." if peer else
-               f'{sid} — {c["primary"]["name"]} {c["primary"]["value"]} ({c["primary"]["status"]}), '
-               f'{c["secondary"]["name"]} {c["secondary"]["value"]} ({c["secondary"]["status"]}). '
+               f'{sid} — {c["primary"]["name"]} {display(c["primary"])}, '
+               f'{c["secondary"]["name"]} {display(c["secondary"])}. '
                +c["creative_reason"].split(ref)[0].strip())
         recs.append(dict(ad_variant_id=None if peer else aid, element="peer inspiration" if peer else
                          "served video and copy" if ".mp4" in c["ad"]["media_path"] else

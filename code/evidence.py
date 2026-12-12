@@ -153,11 +153,14 @@ def _references(request, candidates):
     notes[request["campaign_id"]] = f"Campaign brief and qualification rule for {request['success_event']}."
     for c in candidates:
         s, a = c["scope"], c["ad"]
-        notes[s["scope_id"]] = (f"{s['region']}, {s['channel']}, {s['language']}. " +
-                                (f"Eligible up to ${s['max_spend_usd']}." if c["eligible"] else "Outside rollout."))
+        room = (f"Eligible up to ${s['max_spend_usd']}." if s["max_spend_usd"] is not None
+                else "Eligible with no separate scope ceiling.")
+        notes[s["scope_id"]] = (f"{s['region']}, {s['channel']}, {s['language'] or 'language unspecified'}. " +
+                                (room if c["eligible"] else "Outside rollout."))
         notes[a["ad_id"]] = f"{a['brand']} {a['ad_source']} creative, CTA {a['cta']}."
         for lim in c["limits"]:
-            notes[lim["limit_id"]] = f"{a['ad_id']} at {s['scope_id']}, cap ${lim['max_spend_usd']}. {lim['reason']}"
+            cap = f"cap ${lim['max_spend_usd']}" if lim["max_spend_usd"] is not None else "no explicit dollar cap"
+            notes[lim["limit_id"]] = f"{a['ad_id']} at {s['scope_id']}, {cap}. {lim['reason'] or ''}"
         for d in c["deliveries"]:
             did = d["delivery_id"]
             notes[did] = (f"{a['ad_id']} at {s['scope_id']} on {d['delivery_date']}, "

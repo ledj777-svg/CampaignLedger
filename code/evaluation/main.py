@@ -239,6 +239,10 @@ def evaluate(data, out, folder, sample=False):
     for r,row,t in zip(requests,outputs,traces,strict=True):
         issues,reason = audit(r,row,t,db)
         if sample:
+            def statuses(x):
+                return Counter(test["status"] for test in decode(x)["comparisons"])
+            if statuses(row)!=statuses(examples[r["case_id"]]):
+                issues.append("sample comparison coverage")
             def normalized(x):
                 return sorted((key(a),money(a["allocation_usd"])) for a in decode(x)["allocations"])
             if normalized(row)!=normalized(examples[r["case_id"]]):
