@@ -10,6 +10,7 @@ import comparisons
 import creative
 import evidence
 import intent
+import vision
 from solver import cents, solve
 
 ROOT = Path(__file__).resolve().parent
@@ -28,6 +29,9 @@ def plan(r, data, route, ev):
     tests, test_refs = comparisons.compare(r, ev, allocations, recs)
     additional = intent.explain(r, ev, route, allocations, tests)
     benchmark = evidence.benchmark(r, ev)
+    lead = intent.contrast(r, ev, allocations)
+    if lead:
+        reason = lead + " " + reason
     refs = {}
     for item in ev["refs"] + media_refs + test_refs:
         lines = refs.setdefault(item["source_id"], [])
@@ -104,6 +108,8 @@ def run(data, sample=False):
     snapshots = [evidence.retrieve(r, data) for r in requests]
     routes, calls, tokens = intent.routes(requests, snapshots)
     creative.inspect.cache_clear()
+    vision.words.cache_clear()
+    vision.usage["tokens"] = 0
     with (
         out.with_suffix(".tmp").open("w", encoding="utf8", newline="") as f,
         (folder / "traces.tmp").open("w", encoding="utf8") as t,
@@ -118,15 +124,19 @@ def run(data, sample=False):
     (folder / "traces.tmp").replace(folder / "traces.jsonl")
     n = len(requests)
     ocr = creative.model_calls()
+    vlm_calls = ocr + vision.words.cache_info().misses
+    vlm_tokens = vision.usage["tokens"]
     report = f"""# Usage for {n} requests
 
 |Local provider and model|Calls|Input tokens|Output tokens|Estimated API cost|
 |---|---:|---:|---:|---:|
 |Xenova / all-MiniLM-L6-v2 quantized ONNX|{calls}|{tokens}|0|USD 0|
+|Xenova / CLIP ViT-B/32 ONNX (image and text towers)|{vlm_calls}|{vlm_tokens}|0|USD 0|
 |Tesseract / eng LSTM|{ocr}|0|0|USD 0|
-|Total|{calls + ocr}|{tokens}|0|USD 0|
+|Total|{calls + ocr + vlm_calls}|{tokens + vlm_tokens}|0|USD 0|
 
-Total {tokens} tokens, {tokens / n:.3f} tokens per request. Estimated API cost per request USD 0.
+Total {tokens + vlm_tokens} tokens, {(tokens + vlm_tokens) / n:.3f} tokens per request. Estimated API cost per request USD 0.
+CLIP encoded {ocr} images or crops and {vlm_calls - ocr} text queries. CLIP counts actual tokenizer IDs including special tokens, excluding image patches.
 Counted nonpadding wordpieces including special tokens, diagnostic prompts, peer copy and brief queries.
 Embeddings return vectors. OCR consumes pixels and returns characters, with no token billing.
 Local CPU, installation and development time are excluded. No hosted generation calls.

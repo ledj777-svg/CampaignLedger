@@ -31,11 +31,11 @@ FILES = {
 }
 
 
-def verified(name):
+def verified(name, manifest=FILES, repo="Xenova/all-MiniLM-L6-v2"):
     root = Path(os.getenv("CAMPAIGN_MODELS", Path.home() / ".cache/campaignledger"))
     root.mkdir(exist_ok=True, parents=True)
     path = root / name
-    remote, digest = FILES[name]
+    remote, digest = manifest[name]
     if not path.is_file():
         with tempfile.NamedTemporaryFile(dir=root, delete=False) as f:
             tmp = Path(f.name)
@@ -47,10 +47,10 @@ def verified(name):
                     "--retry",
                     "2",
                     "--max-time",
-                    "120",
+                    "240",
                     "-o",
                     str(tmp),
-                    "https://huggingface.co/Xenova/all-MiniLM-L6-v2/resolve/main/" + remote,
+                    "https://huggingface.co/" + repo + "/resolve/main/" + remote,
                 ],
                 check=True,
             )
@@ -138,7 +138,7 @@ def explain(r, ev, route, allocations, comparisons):
         options["funnel"] = ". ".join(lines) + ". Only the qualifying event earns credit."
     if any(c["placement_review"] for c in cs):
         options["clearance"] = " ".join(
-            c["ad_id"] + " " + c["creative_reason"].split(" · ")[0] for c in cs
+            c["ad_id"] + " — " + c["creative_reason"].split(" · ")[0].rstrip(". ") + "." for c in cs
         )
     if len({c["scope_id"] for c in cs}) > 1:
         options["market"] = (
@@ -197,3 +197,35 @@ def explain(r, ev, route, allocations, comparisons):
     selected = next((k for k in route["ranking"] if options.get(k)), None)
     route["diagnostics"] = list(dict.fromkeys(required + ([selected] if selected else [])))
     return " ".join(options[k] for k in route["diagnostics"])
+
+
+def contrast(r, ev, allocations):
+    """Explain the closest within-placement alternative in units a buyer can verify."""
+    if not allocations or r["objective"] != "cost_per_outcome":
+        return ""
+    selected = allocations[0]
+    scope = selected["scope"]["scope_id"]
+    candidates = [
+        c
+        for c in ev["candidates"]
+        if c["eligible"]
+        and c["scope_id"] == scope
+        and c["primary"]["status"] == "confirmed"
+        and c["primary"]["value"] is not None
+    ]
+    base = next((c for c in candidates if c["ad_id"] == selected["ad_variant_id"]), None)
+    if base is None:
+        return ""
+    other = min(
+        (c for c in candidates if c is not base), key=lambda c: c["primary"]["value"], default=None
+    )
+    if other is None:
+        return ""
+    a, b = base["primary"]["value"], other["primary"]["value"]
+    unit = r["success_event"].replace("_", " ")
+    market = base["scope"]["region"]
+    if abs(b - a) < 0.005:
+        return f"In {market}, {base['ad_id']} and {other['ad_id']} tie to the cent per {unit}."
+    if b < a:
+        return f"In {market}, {other['ad_id']} costs USD {a - b:.2f} less per {unit}, but lacks rollout clearance."
+    return f"In {market}, {base['ad_id']} costs USD {b - a:.2f} less per {unit} than {other['ad_id']}."

@@ -233,6 +233,24 @@ def audit(r, row, t, db):
                 "rollout guardrail",
             )
         else:
+            if "worst_case_pct" in s:
+                counts = re.search(r"(\d+) misroutes? among the (\d+) adjudicated", r["question"])
+                denominator = sum(x["denominator"] or 0 for _, _, x in ds if x)
+                if counts and denominator:
+                    already, reviewed = map(int, counts.groups())
+                    upper = already + denominator - reviewed
+                    check(
+                        0 <= already <= reviewed <= denominator
+                        and s["denominator"] == denominator
+                        and math.isclose(s["best_case_pct"], 100 * already / denominator)
+                        and math.isclose(s["worst_case_pct"], 100 * upper / denominator)
+                        and s["max_additional_misroutes"]
+                        == math.floor(limit * denominator / 100) - already
+                        and s["meets_limit"] == (100 * upper <= limit * denominator),
+                        "pending cohort arithmetic",
+                    )
+                else:
+                    issues.append("missing cohort evidence")
             check(
                 s["value"] is None
                 and (
@@ -286,6 +304,27 @@ def audit(r, row, t, db):
         sid = k[1]
         scope = db["case_scopes"][sid]
         cost = money(a["allocation_usd"])
+        if k not in metrics or k not in visual or k not in groups:
+            issues.append("funding without evidence")
+            continue
+        if "Require zero live-mode misroutes" in r["question"]:
+            for d, _, _ in groups[k]:
+                live = max(
+                    (
+                        x
+                        for x in db["history"][d["delivery_id"]]
+                        if x.get("metric") == "live_mode_misrouting_rate" and x["reported_on"] <= cutoff
+                    ),
+                    key=lambda x: x["reported_on"],
+                    default=None,
+                )
+                check(
+                    live
+                    and live["numerator"] == 0
+                    and live["denominator"]
+                    and (live["settles_on"] or "") <= cutoff,
+                    "live-mode review",
+                )
         check(
             k not in paid
             and cost > 0

@@ -212,68 +212,7 @@ def _price(q, note, left, cutoff):
     return chosen
 
 
-# Single experimental changes, keyed by the brief's actual creative question.
-DRAFT = {
-    "holiday pickup": "open with ‘Check holiday pickup availability at your store’",
-    "sku availability": "lead with ‘Check availability for your exact item’",
-    "preview and both": "lead with ‘Preview your post and check both publishing statuses’",
-    "delivery promise": "add ‘Check delivery dates before ordering your gift’",
-    "first-flavor": "open on an isolated featured bar wrapper",
-    "workflow check": "move the workflow check to the opening",
-    "passing test": "show a passing test result before the demo preview",
-    "first session": "lead with ‘Eligible adults can preview their first session in the app’",
-    "draft-to-publish": "lead with ‘Turn your sandbox draft into your first published campaign’",
-    "result verification": "add ‘Verify the output against the expected result’",
-    "first-order cue": "open with ‘Check the drop before your first app order’",
-    "finance-specific": "open with ‘Does your banking API have two owners?’",
-    "ZIP availability": "move the ZIP availability check before the basket example",
-    "model check": "lead with ‘Check your exact model before starting a trade-in’",
-    "ear fit": "open on an ear-fit closeup in the same activity",
-    "sizing guide": "lead with ‘Infrastructure teams sizing AI deployments’",
-    "parlour name": "lead with the signed local Amul parlour name and city",
-    "PIN-code": "lead with ‘Check delivery to your PIN code first’",
-    "test mode": "show the test-mode cue before the first payment interaction",
-    "retailer availability": "move the retailer availability cue before the festive montage",
-    "exact workflow": "show the Quick Share workflow first",
-}
-
-PRICE_EDIT = {
-    "IKEA": "open with ‘Check your dresser model before requesting a free kit’",
-    "Cadbury": "move the ‘Find a participating poster’ overlay to the opening of the same booth cut",
-    "Postman": "replace the first line with ‘Platform engineering leads, who owns each API?’",
-    "Fanout": "change prompt text only to ‘Publish your first post on both assigned channels’",
-    "Nike": "move ‘See available sizes for the Nike Air Monarch IV’ to the first line",
-    "CHAGEE": "increase only the crop scale of the same single oolong cup",
-    "Ramp": "add ‘See which project owns each team’s AI costs’",
-    "AT&T": "lead with ‘Does your household have four eligible unlocked phones?’",
-    "DailyObjects": "lead with ‘Check your phone model before picking a colour’",
-    "Renault": "lead with ‘Book a Kangoo E-Tech test drive at a participating dealer’",
-}
-
-HEADLINE = {
-    "Target": "Check the holiday delivery date for your Apple gift",
-    "Cadbury": "Find a participating poster to send a Secret Santa gift",
-    "Starbucks": "Choose your pickup time in the app",
-    "Samsung": "How would you share a photo on Fold8?",
-    "AT&T": "Check all four phones before transferring",
-    "Lovable": "Check your starter workflow before publishing",
-    "JBL": "How do the clips sit during your run?",
-    "GitHub": "Check the generated release notes against the assignment",
-    "Stripe": "Try your assigned Payment Link in test mode",
-    "Cursor": "Run the starter tests before submitting your review",
-    "Hershey’s": "Which Creme Bar is in stock near you?",
-    "Postman": "Platform engineering leads, who owns each API?",
-    "IKEA": "Is your dresser eligible for the free kit?",
-    "Apple": "Check the exact model before your estimate",
-    "Flipkart": "Check delivery to your PIN code first",
-    "Nike": "Check the size chart before choosing your size",
-    "Amazon": "Is grocery delivery available in your ZIP code?",
-    "NVIDIA": "Planning the infrastructure for an AI factory?",
-    "Renault": "Book a Kangoo E-Tech test drive with a participating dealer",
-    "Fanout": "Publish your first post on both channels",
-    "CHAGEE": "Choose a participating pickup shop first",
-    "Ramp": "Bring your budget owner to the Token Spend Management demo",
-}
+from edits import headline, proposed_edit
 
 
 def compare(request_dict, evidence, allocations, creative_recommendations):
@@ -319,24 +258,20 @@ def compare(request_dict, evidence, allocations, creative_recommendations):
                 (c for c in eligible if c["scope"]["region"] == slot[1] and c["ad_id"] in booked), base
             )
         )
-        edit = PRICE_EDIT.get(base["ad"]["brand"])
+        edit = proposed_edit(base, req, evidence, q)
     elif "draft creative question" in q or "placement review" in q:
         draft = q.split("draft creative question")[-1]
         if "second variant" in q:
             ids = re.findall(r"ad_\d+", q)
             if len(ids) >= 2:
                 base = next((c for c in eligible if c["ad_id"] == ids[1]), base)
-        edit = next((v for k, v in DRAFT.items() if k in draft), None)
+        edit = proposed_edit(base, req, evidence, draft)
     elif target or "Report both completed arms" in q:
         if target:
             base = next((c for c in eligible if c["ad_id"] == target[1] and c["count"] == 0), None)
             if not base:
                 return results, refs
-        line = HEADLINE.get(base["ad"]["brand"], "Check eligibility before getting started")
-        if "ఫ్లి" in base["ad"]["ad_copy"]:
-            line = "ముందుగా మీ పిన్‌కోడ్‌కు డెలివరీ ఉందో చూడండి"
-        if "financial services edition" in base.get("media_reference", "").lower():
-            line = "Financial services engineering leads, who owns each API?"
+        line = headline(base, req, evidence)
         edit = f"add one first line “{line}”"
     elif "next creative test" in q:
         edit = next(
@@ -361,12 +296,7 @@ def compare(request_dict, evidence, allocations, creative_recommendations):
             rate = lambda s: 100 * s["cta_clicks"] / s["playbacks_at_start"]
             base, best = max(videos, key=lambda pair: rate(pair[1]))
             first = min((s for c, s in videos if c is base), key=lambda s: s["segment_start_ms"])
-            cue = base["media_reference"].split(" · ")[0]
-            if (
-                base["ad"]["brand"] == "Starbucks"
-                and best["segment_start_ms"] <= 3700 < best["segment_end_ms"]
-            ):
-                cue = "phone with Order ahead in the app"
+            cue = "highest observed CTA clicks per start, evaluated separately from qualifying outcomes"
             edit = (
                 f"open on the {best['segment_start_ms'] / 1000:g}–{best['segment_end_ms'] / 1000:g}s shot "
                 f"({cue}) instead of the current opener"
@@ -431,7 +361,7 @@ def compare(request_dict, evidence, allocations, creative_recommendations):
         ]
         if "opening of a later test" in q or "opening-shot test" in q or "opening edit" in q:
             fixed.append("source footage and duration, with the rest of the sequence unchanged")
-        elif "Report both completed arms" in q or "Postman" in q or "opening line" in edit:
+        elif "Report both completed arms" in q or "PDF" in q or "opening line" in edit:
             fixed.append("approved artwork, PDF or video and playback window")
         results.append(
             dict(

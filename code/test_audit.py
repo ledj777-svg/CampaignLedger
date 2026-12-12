@@ -103,8 +103,46 @@ class Controls(unittest.TestCase):
             audit(r, {**row, "creative_recommendations_json": json.dumps(recs * 2)}, t, self.db)[0],
         )
 
+    def test_corrupt_bound(self):
+        import copy
+
+        for r, row, t in self.cases:
+            metrics = decode(row)["decision_metrics"]
+            for m in metrics:
+                if "worst_case_pct" in m["secondary"]:
+                    m["secondary"]["worst_case_pct"] += 1
+                    altered = copy.deepcopy(t)
+                    altered["metrics"] = metrics
+                    # Even matching output and trace must be checked against the signed cohort.
+                    problems, _ = audit(
+                        r, {**row, "decision_metrics_json": json.dumps(metrics)}, altered, self.db
+                    )
+                    self.assertIn("pending cohort arithmetic", problems)
+                    return
+        self.fail("No pending cohort in run")
+
+    def test_anonymized_media(self):
+        from copy import deepcopy
+
+        import evidence
+        from screening import inspect_candidate
+
+        for r, _row, _t in self.cases:
+            for candidate in evidence.retrieve(r, Path("dataset"))["candidates"]:
+                if candidate["eligible"] and candidate["ad"]["media_path"] and candidate["limits"]:
+                    anonymous = deepcopy(candidate)
+                    anonymous["ad"]["brand"] = "anonymous"
+                    anonymous["ad_id"] = "renamed"
+                    self.assertEqual(
+                        inspect_candidate(anonymous, r, Path("dataset")),
+                        inspect_candidate(candidate, r, Path("dataset")),
+                    )
+                    self.assertEqual(anonymous["media_reference"], candidate["media_reference"])
+                    return
+        self.fail("No candidate to anonymize")
+
     def test_media_boundary(self):
-        from creative import media_file
+        from vision import media_file
 
         with self.assertRaises(ValueError):
             media_file(Path("dataset"), "media/../marketing_requests.csv")
