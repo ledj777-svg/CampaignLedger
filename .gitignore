@@ -12,3 +12,6 @@ sample_eval/
 code/evaluation/*.md
 log.txt
 agent-trace/
+!.env.example
+.campaign-cache/
+sample-cache/

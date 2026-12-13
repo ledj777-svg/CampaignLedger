@@ -1,5 +1,7 @@
 """Read-only campaign tools. Snapshots replace earlier reports for one delivery."""
 
+from __future__ import annotations
+
 import re
 import sqlite3
 from collections import defaultdict
@@ -7,10 +9,11 @@ from contextlib import closing
 from datetime import date
 from functools import lru_cache
 from pathlib import Path
+from typing import Any, Iterable
 
 
 @lru_cache(maxsize=3)
-def _catalog(root):
+def _catalog(root: Path) -> tuple:
     """Index immutable input tables once. Copies returned to callers may be annotated."""
     tables = {}
     for table, key in (
@@ -37,11 +40,11 @@ def _catalog(root):
     return tables, briefs
 
 
-def _latest(rows):
+def _latest(rows: Iterable[dict]) -> dict | None:
     return max(rows, key=lambda x: (x.get("effective_on"), x["reported_on"]), default=None)
 
 
-def _status(row, key, cutoff):
+def _status(row: dict, key: str, cutoff: str) -> str:
     if row is None:
         return "unavailable"
     if row[key] is None or (row["settles_on"] or "") > cutoff:
@@ -54,11 +57,11 @@ def _status(row, key, cutoff):
     return "confirmed"
 
 
-def _delivery(tables, record, request, peer):
+def _delivery(tables: dict, record: dict, request: dict, peer: bool) -> dict:
     cutoff = request["as_of"]
     did = record["delivery_id"]
 
-    def published(table):
+    def published(table: str) -> list:
         return [dict(x) for x in tables[table].get(did, ()) if x["reported_on"] <= cutoff]
 
     reports = published("outcome_reports")
@@ -88,7 +91,7 @@ def _delivery(tables, record, request, peer):
     )
 
 
-def _unit_value(request, candidate):
+def _unit_value(request: dict, candidate: dict) -> float | None:
     value = request.get("outcome_value_usd")
     # Some product contracts state only the first ad's units before listing prices.
     signed = re.search(r"effective on (\d{4}-\d{2}-\d{2}) are ([^.]+)", request["question"])
@@ -104,14 +107,14 @@ def _unit_value(request, candidate):
         return round(float(value) - float(request.get("incentive_cost_usd") or 0), 8)
 
 
-def _summarize(request, candidate):
+def _summarize(request: dict, candidate: dict) -> None:
     ds = candidate["deliveries"]
     peer = candidate["ad"]["ad_source"] == "peer"
     spend = round(sum(d["spend_usd"] for d in ds), 2)
     objective = request["objective"]
     unit_value = _unit_value(request, candidate)
 
-    def status(field):
+    def status(field: str) -> Any:
         return next(
             s
             for s in ("unavailable", "pending", "partial_window", "confirmed")
@@ -190,7 +193,7 @@ def _summarize(request, candidate):
     )
 
 
-def _references(request, candidates):
+def _references(request: dict, candidates: list) -> list:
     notes = {}
     notes[request["case_id"]] = (
         f"${request['budget_usd']} for {request['objective']} through "
@@ -243,7 +246,7 @@ def _references(request, candidates):
     return [dict(source_id=k, detail=v.strip()) for k, v in notes.items()]
 
 
-def retrieve(request_dict, dataset_path):
+def retrieve(request_dict: dict, dataset_path: Path) -> dict:
     """Return historical evidence and metrics for one request, separate from forecasts."""
     req = request_dict
     tables, briefs = _catalog(Path(dataset_path).resolve())
@@ -289,7 +292,7 @@ def retrieve(request_dict, dataset_path):
     return dict(brief=briefs[campaign], candidates=candidates, refs=_references(req, candidates))
 
 
-def benchmark(request, evidence):
+def benchmark(request: dict, evidence: dict) -> str:
     """Compare only the requested extract and the explicitly measured client CTR."""
     named = re.search(r"(delivery_\d+) as the reference extract", request["question"], re.I)
     if not named:
@@ -304,7 +307,7 @@ def benchmark(request, evidence):
     if not ref or not base:
         return "No matched outbound-click report was available by cutoff."
 
-    def describe(row):
+    def describe(row: tuple) -> tuple:
         c, d, funnel = row
         event = next(
             (

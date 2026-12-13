@@ -1,11 +1,14 @@
 """Local zero-shot image/text retrieval. No asset IDs, brand labels or precomputed features."""
 
+from __future__ import annotations
+
 import io
 import os
 import re
 import subprocess
 from functools import lru_cache
 from pathlib import Path
+from typing import Iterator
 
 import numpy as np
 import onnxruntime as ort
@@ -29,12 +32,12 @@ FILES = {
 }
 
 
-def model(name):
+def model(name: str) -> str:
     return verified("clip_" + name, FILES, "Xenova/clip-vit-base-patch32")
 
 
 @lru_cache(None)
-def encoder(kind):
+def encoder(kind: str) -> ort.InferenceSession:
     opts = ort.SessionOptions()
     opts.intra_op_num_threads = 3
     return ort.InferenceSession(
@@ -43,13 +46,13 @@ def encoder(kind):
 
 
 @lru_cache(None)
-def tokenizer():
+def tokenizer() -> Tokenizer:
     t = Tokenizer.from_file(model("tokenizer.json"))
     t.enable_truncation(max_length=77)
     return t
 
 
-def unit(x):
+def unit(x: np.ndarray) -> np.ndarray:
     return x / max(float(np.linalg.norm(x)), 1e-10)
 
 
@@ -57,7 +60,7 @@ usage = {"tokens": 0}
 
 
 @lru_cache(None)
-def words(text):
+def words(text: str) -> tuple:
     ids = tokenizer().encode(text).ids
     usage["tokens"] += len(ids)
     return unit(encoder("text").run(None, {"input_ids": np.array([ids], dtype=np.int64)})[0][0]), len(
@@ -65,7 +68,7 @@ def words(text):
     )
 
 
-def read_text(im):
+def read_text(im: Image.Image) -> list[str]:
     stream = io.BytesIO()
     im.thumbnail((1280, 1280))
     im.save(stream, format="PNG")
@@ -88,7 +91,7 @@ def read_text(im):
     return tokens
 
 
-def load_frame(path, ms):
+def load_frame(path: Path, ms: int | None) -> Image.Image:
     if ms is None:
         with Image.open(path) as image:
             return ImageOps.exif_transpose(image).convert("RGB")
@@ -117,7 +120,7 @@ def load_frame(path, ms):
 
 
 @lru_cache(None)
-def inspect(path, ms, crop=False):
+def inspect(path: Path, ms: int | None, crop: bool = False) -> tuple:
     im = load_frame(path, ms)
     w, h = im.size
     if crop:
@@ -134,7 +137,7 @@ def inspect(path, ms, crop=False):
     return unit(emb), dict(file=path.name, ms=ms, size=[w, h], ocr=read_text(im), crop=crop)
 
 
-def media_file(root, relative):
+def media_file(root: Path, relative: str) -> Path:
     media = (Path(root) / "media").resolve()
     path = (Path(root) / relative).resolve()
     if not path.is_relative_to(media) or not path.is_file():
@@ -142,9 +145,11 @@ def media_file(root, relative):
     return path
 
 
-def frames(c, root, detail=False):
+def frames(c: dict, root: Path, detail: bool = False) -> Iterator[tuple]:
     windows = sorted(
-        set((s["segment_start_ms"], s["segment_end_ms"]) for d in c["deliveries"] for s in d["segments"])
+        set(
+            (s["segment_start_ms"], s["segment_end_ms"]) for d in c["deliveries"] for s in d["segments"]
+        )
     )
     paths = c["ad"]["media_path"].splitlines()
     for rel in paths:

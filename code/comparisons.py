@@ -1,12 +1,14 @@
 """Reconstruct registered arms and price independent, prospective experiments."""
 
+from __future__ import annotations
+
 import re
 from collections import defaultdict
 from datetime import date, datetime, timedelta
 from math import ceil
 
 
-def _window(c):
+def _window(c: dict) -> str:
     parts = [s for d in c["deliveries"] for s in d["segments"]]
     if not parts:
         return ""
@@ -16,7 +18,7 @@ def _window(c):
     )
 
 
-def _result(c):
+def _result(c: dict) -> str:
     p, s = c["primary"], c["secondary"]
     rows = c["deliveries"]
     ids = ", ".join(d["delivery_id"] for d in rows)
@@ -35,7 +37,7 @@ def _result(c):
     )
 
 
-def _analyze(req, cid, arms, refs, recs, booked):
+def _analyze(req: dict, cid: str, arms: dict, refs: list, recs: list, booked: list) -> dict:
     names = sorted(arms)
     a, b = (arms[n][0][0] for n in names)
     x, y = a["ad"], b["ad"]
@@ -70,7 +72,7 @@ def _analyze(req, cid, arms, refs, recs, booked):
         fixed.append("destination")
     if x["media_path"] != y["media_path"] or _window(a) != _window(b):
 
-        def describe(c):
+        def describe(c: dict) -> str:
             ref = next(
                 (
                     r["reference"]
@@ -132,7 +134,7 @@ def _analyze(req, cid, arms, refs, recs, booked):
     )
 
 
-def _price(q, note, left, cutoff):
+def _price(q: str, note: str, left: int, cutoff: str) -> dict:
     """Apply parallel delivery, then full review days from day zero."""
     amounts = re.search(r"\$(\d+)(?: of media (?:per|for each) arm|-per-arm minimum)", q)
     if amounts:
@@ -149,7 +151,7 @@ def _price(q, note, left, cutoff):
     if not note:
         return {}
 
-    def day(s):
+    def day(s: str) -> date:
         if s[0].isdigit():
             return date.fromisoformat(s)
         return datetime.strptime(cutoff[:4] + " " + s, "%Y %B %d").date()
@@ -215,128 +217,16 @@ def _price(q, note, left, cutoff):
 from edits import headline, proposed_edit
 
 
-def compare(request_dict, evidence, allocations, creative_recommendations):
-    req, q = request_dict, request_dict["question"]
-    records = evidence["candidates"]
-    booked = [a["ad_variant_id"] for a in allocations]
-    tests = defaultdict(lambda: defaultdict(list))
-    refs, results = [], []
-    for c in records:
-        for d in c["deliveries"]:
-            for t in d["tests"]:
-                group = tests[t["comparison_id"]][t["arm_id"]]
-                if not any(x is c for x, _ in group):
-                    group.append((c, t))
-    eligible = [c for c in records if c["eligible"]]
-    if not eligible:
-        return results, refs
-    funded = {(a["ad_variant_id"], a["scope"]["scope_id"]) for a in allocations}
-    base = next((c for c in eligible if (c["ad_id"], c["scope_id"]) in funded), eligible[0])
-    edit = None
-    for cid, arms in tests.items():
-        if len(arms) != 2:
-            continue
-        results.append(_analyze(req, cid, arms, refs, creative_recommendations, booked))
-        control, treatment = (arms[n] for n in sorted(arms))
-        b = treatment[0][0]
-        if len(treatment) > 1 or ("reduce the return risk" in q and not b["secondary"]["meets_limit"]):
-            base = control[0][0]
-            edit = "add only the opening line “" + b["ad"]["ad_copy"].splitlines()[0] + "”"
-            if "reduce the return risk" in q:
-                edit = "add ‘Check the size chart against your measurements before ordering’"
-        elif "translation" in q and b["ad"]["cta"] != control[0][0]["ad"]["cta"]:
-            base = control[0][0]
-            edit = "translate only the English body into Telugu"
-    quote = next(((c, l) for c in eligible for l in c["limits"] if "day zero" in l["reason"]), None)
-    slot = re.search(r"separate test slot in (.+?) using", q)
-    target = re.search(r"test for (ad_\d+) only if", q)
-    if quote or slot:
-        base = (
-            quote[0]
-            if quote
-            else next(
-                (c for c in eligible if c["scope"]["region"] == slot[1] and c["ad_id"] in booked), base
-            )
-        )
-        edit = proposed_edit(base, req, evidence, q)
-    elif "draft creative question" in q or "placement review" in q:
-        draft = q.split("draft creative question")[-1]
-        if "second variant" in q:
-            ids = re.findall(r"ad_\d+", q)
-            if len(ids) >= 2:
-                base = next((c for c in eligible if c["ad_id"] == ids[1]), base)
-        edit = proposed_edit(base, req, evidence, draft)
-    elif target or "Report both completed arms" in q:
-        if target:
-            base = next((c for c in eligible if c["ad_id"] == target[1] and c["count"] == 0), None)
-            if not base:
-                return results, refs
-        line = headline(base, req, evidence)
-        edit = f"add one first line “{line}”"
-    elif "next creative test" in q:
-        edit = next(
-            (
-                r["proposed_change"]
-                for r in creative_recommendations
-                if r["element"] == "peer inspiration"
-            ),
-            None,
-        )
-    if not edit and any(
-        term in q.lower() for term in ("opening-shot test", "opening edit", "opening of a later test")
-    ):
-        videos = [
-            (c, s)
-            for c in eligible
-            for d in c["deliveries"]
-            for s in d["segments"]
-            if s["playbacks_at_start"] and s["cta_clicks"] is not None
-        ]
-        if videos:
-            rate = lambda s: 100 * s["cta_clicks"] / s["playbacks_at_start"]
-            base, best = max(videos, key=lambda pair: rate(pair[1]))
-            first = min((s for c, s in videos if c is base), key=lambda s: s["segment_start_ms"])
-            cue = "highest observed CTA clicks per start, evaluated separately from qualifying outcomes"
-            edit = (
-                f"open on the {best['segment_start_ms'] / 1000:g}–{best['segment_end_ms'] / 1000:g}s shot "
-                f"({cue}) instead of the current opener"
-            )
-            for s in (first, best):
-                refs.append(
-                    dict(
-                        source_id=s["segment_report_id"],
-                        detail=(
-                            f"{s['cta_clicks']} CTA clicks / {s['playbacks_at_start']} starts "
-                            f"= {rate(s):.2f} per 100. Descriptive only, later viewers self-select."
-                        ),
-                    )
-                )
-    if not edit:
-        for pattern, change in [
-            (
-                r"wording change.*test",
-                "replace only the opening line with ‘Choose your pickup time in the app’",
-            ),
-            (
-                r"testable sentence.*starter tests",
-                "lead with ‘Run the starter tests before submitting your review’",
-            ),
-            (
-                r"isolate the framing",
-                "tighten the crop around the same cup, keeping product, artwork and copy identical",
-            ),
-            (
-                r"delivery-message test",
-                "add ‘Check delivery to your PIN code first’ without promising free shipping",
-            ),
-            (
-                r"test of the sentence about verification|verification-message test",
-                "add ‘Verify the workflow output against the expected result’",
-            ),
-        ]:
-            if re.search(pattern, q, re.I):
-                edit = change
-                break
+def design_trial(
+    edit: str | None,
+    req: dict,
+    allocations: list,
+    q: str,
+    quote: tuple | None,
+    refs: list,
+    results: list,
+    base: dict,
+) -> None:
     if edit:
         left = round(float(req["budget_usd"]) - sum(x["allocation_usd"] for x in allocations), 2)
         price = _price(q, quote[1]["reason"] if quote else "", left, req["as_of"])
@@ -380,4 +270,131 @@ def compare(request_dict, evidence, allocations, creative_recommendations):
                 ),
             )
         )
+
+
+def test_opening(edit: str | None, q: str, eligible: list, base: dict, refs: list) -> tuple:
+    if not edit and any(
+        term in q.lower() for term in ("opening-shot test", "opening edit", "opening of a later test")
+    ):
+        videos = [
+            (c, s)
+            for c in eligible
+            for d in c["deliveries"]
+            for s in d["segments"]
+            if s["playbacks_at_start"] and s["cta_clicks"] is not None
+        ]
+        if videos:
+            rate = lambda s: 100 * s["cta_clicks"] / s["playbacks_at_start"]
+            base, best = max(videos, key=lambda pair: rate(pair[1]))
+            first = min((s for c, s in videos if c is base), key=lambda s: s["segment_start_ms"])
+            cue = "highest observed CTA clicks per start, evaluated separately from qualifying outcomes"
+            edit = (
+                f"open on the {best['segment_start_ms'] / 1000:g}–{best['segment_end_ms'] / 1000:g}s shot "
+                f"({cue}) instead of the current opener"
+            )
+            for s in (first, best):
+                refs.append(
+                    dict(
+                        source_id=s["segment_report_id"],
+                        detail=(
+                            f"{s['cta_clicks']} CTA clicks / {s['playbacks_at_start']} starts "
+                            f"= {rate(s):.2f} per 100. Descriptive only, later viewers self-select."
+                        ),
+                    )
+                )
+    return edit, base
+
+
+def observed_arms(
+    tests: dict,
+    results: list,
+    req: dict,
+    refs: list,
+    creative_recommendations: list,
+    booked: list,
+    q: str,
+    base: dict,
+) -> tuple:
+    edit = None
+    for cid, arms in tests.items():
+        if len(arms) != 2:
+            continue
+        results.append(_analyze(req, cid, arms, refs, creative_recommendations, booked))
+        control, treatment = (arms[n] for n in sorted(arms))
+        b = treatment[0][0]
+        if len(treatment) > 1 or ("reduce the return risk" in q and not b["secondary"]["meets_limit"]):
+            base = control[0][0]
+            edit = "add only the opening line “" + b["ad"]["ad_copy"].splitlines()[0] + "”"
+            if "reduce the return risk" in q:
+                edit = "add ‘Check the size chart against your measurements before ordering’"
+        elif "translation" in q and b["ad"]["cta"] != control[0][0]["ad"]["cta"]:
+            base = control[0][0]
+            edit = "translate only the English body into Telugu"
+    return edit, base
+
+
+def compare(
+    request_dict: dict, evidence: dict, allocations: list, creative_recommendations: list
+) -> tuple:
+    req, q = request_dict, request_dict["question"]
+    records = evidence["candidates"]
+    booked = [a["ad_variant_id"] for a in allocations]
+    tests = defaultdict(lambda: defaultdict(list))
+    refs, results = [], []
+    for c in records:
+        for d in c["deliveries"]:
+            for t in d["tests"]:
+                group = tests[t["comparison_id"]][t["arm_id"]]
+                if not any(x is c for x, _ in group):
+                    group.append((c, t))
+    eligible = [c for c in records if c["eligible"]]
+    if not eligible:
+        return results, refs
+    funded = {(a["ad_variant_id"], a["scope"]["scope_id"]) for a in allocations}
+    base = next((c for c in eligible if (c["ad_id"], c["scope_id"]) in funded), eligible[0])
+    edit, base = observed_arms(tests, results, req, refs, creative_recommendations, booked, q, base)
+    quote = next(((c, l) for c in eligible for l in c["limits"] if "day zero" in l["reason"]), None)
+    slot = re.search(r"separate test slot in (.+?) using", q)
+    target = re.search(r"test for (ad_\d+) only if", q)
+    if quote or slot:
+        base = (
+            quote[0]
+            if quote
+            else next(
+                (c for c in eligible if c["scope"]["region"] == slot[1] and c["ad_id"] in booked), base
+            )
+        )
+        edit = proposed_edit(base, req, evidence, q)
+    elif "draft creative question" in q or "placement review" in q:
+        draft = q.split("draft creative question")[-1]
+        if "second variant" in q:
+            ids = re.findall(r"ad_\d+", q)
+            if len(ids) >= 2:
+                base = next((c for c in eligible if c["ad_id"] == ids[1]), base)
+        edit = proposed_edit(base, req, evidence, draft)
+    elif target or "Report both completed arms" in q:
+        if target:
+            base = next((c for c in eligible if c["ad_id"] == target[1] and c["count"] == 0), None)
+            if not base:
+                return results, refs
+        line = headline(base, req, evidence)
+        edit = f"add one first line “{line}”"
+    elif "next creative test" in q:
+        edit = next(
+            (
+                r["proposed_change"]
+                for r in creative_recommendations
+                if r["element"] == "peer inspiration"
+            ),
+            None,
+        )
+    edit, base = test_opening(edit, q, eligible, base, refs)
+    if not edit:
+        if re.search(
+            r"wording change.*test|testable sentence.*starter tests|isolate the framing|delivery-message test|test of the sentence about verification|verification-message test",
+            q,
+            re.I,
+        ):
+            edit = proposed_edit(base, req, evidence, q)
+    design_trial(edit, req, allocations, q, quote, refs, results, base)
     return results, refs

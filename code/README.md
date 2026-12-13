@@ -9,13 +9,14 @@ A local campaign decision agent for HackerRank Orchestrate, December 2026.
 Use Python 3.12 on Linux. Install curl, ffmpeg, tesseract-ocr and tesseract-ocr-eng (tested with English LSTM). Place the official [starter dataset](https://github.com/interviewstreet/hackerrank-orchestrate-december26) in dataset/ beside code/. Extract the submission ZIP into code/ if using the archive. Run commands from the parent of both folders. Use a fresh virtual environment.
 
     python -m pip install -r code/requirements.txt
+    python code/main.py --sample
     python code/main.py
 
-If running directly from the flat archive in a folder with dataset/, use python main.py and omit the code/ prefix elsewhere. The first run downloads about 172 MiB of weights and tokenizers using curl. It verifies all five SHA-256 digests. Use a single writer per checkout. No API key or hosted model service is required.
+If running directly from the flat archive in a folder with dataset/, use python main.py and omit the code/ prefix elsewhere. The first run downloads about 305 MiB of weights and tokenizers using curl. It verifies all seven SHA-256 digests. Use a single writer per checkout. No API key or hosted model service is required.
 
 For offline inference, prepare the following files in one directory before running the agent and set CAMPAIGN_MODELS to its absolute path. The default cache is ~/.cache/campaignledger. Populate it on a connected system by running the following command from the code directory after installing requirements.
 
-    python -c "import intent, vision; [intent.verified(n) for n in intent.FILES]; [vision.model(n[5:]) for n in vision.FILES]"
+    python -c "import intent, vision, agent; agent.load_model(); [intent.verified(n) for n in intent.FILES]; [vision.model(n[5:]) for n in vision.FILES]"
 
 |Model source|Remote file|Local cache name|
 |---|---|---|
@@ -24,8 +25,10 @@ For offline inference, prepare the following files in one directory before runni
 |[CLIP](https://huggingface.co/Xenova/clip-vit-base-patch32)|onnx/vision_model_quantized.onnx|clip_vision_model_quantized.onnx|
 |CLIP|onnx/text_model_quantized.onnx|clip_text_model_quantized.onnx|
 |CLIP|tokenizer.json|clip_tokenizer.json|
+|[SmolLM2](https://huggingface.co/HuggingFaceTB/SmolLM2-135M-Instruct)|onnx/model_quantized.onnx|smol_model_quantized.onnx|
+|SmolLM2|tokenizer.json|smol_tokenizer.json|
 
-The model cache is excluded from the submission. Install the system binaries separately. Missing or corrupted weights stop execution instead of silently changing the method.
+The model cache is excluded from the submission. Install the system binaries separately. Missing or corrupted MiniLM or CLIP weights stop execution. A language policy failure is recorded and leaves the deterministic explanation or treatment in place.
 
 The command writes output.csv and runs the evaluator. See code/evaluation/traces.jsonl for one record per request, evaluation.md for verdicts and usage_report.md for inference counts and CSV checksum. A failed audit exits nonzero. For additional checks run
 
@@ -34,6 +37,18 @@ The command writes output.csv and runs the evaluator. See code/evaluation/traces
     python code/evaluation/main.py
 
 Sample mode writes separate sample_output.csv and sample_eval/ and loads worked answers only during evaluation. Mutation tests corrupt in-memory copies of scored plans, including budget, citations, duplicate spend, rationale, cutoff, comparison coverage and price feasibility.
+
+## Bounded local policy
+
+The caller binds the campaign brief and retrieves the dated evidence before batching MiniLM inference. The remaining loop in agent.py allows five transitions. Media inspection and budget solving are required. SmolLM2 then chooses a result, guardrail or placement review. The comparison tool runs next. Where a proposed experiment has two supported phrasings, the fifth step selects between them. No remote endpoint or API key is used.
+
+The language model performs constrained decoding. Each call returns one action token selected from an allowed set using next-token logits. Python renders the final text from source fields. The model does not write arbitrary prose, plan the mandatory tool order, change money or invent a source ID. The caller binds the review to a retrieved scope and validates it with a strict Pydantic schema. The evaluator checks that the source is both cited and retrieved. Text sent to the language policy is escaped, delimited and truncated at 100 characters per field. Delimiters alone cannot guarantee safety. The model has no write access to the allocation table.
+
+A shared policy allowance begins after the solver. Its default is 30 seconds. Local inference uses a cancellation timer and retries transient I/O errors with short exponential delays. Model loading and media processing have separate timing and are outside this inference limit. See .env.example for optional shell variables. The program reads the environment directly.
+
+The local .campaign-cache folder stores the model manifest and prompt digest as the filename, with prompt, selected symbol, token counts and zero API cost in each record. Treat it as sensitive. Keep it outside the archive. To measure fresh calls, use an empty CAMPAIGN_CACHE folder. Warm cache runs will report fewer calls. Decoding is greedy. Numerical variation across runtimes, OCR differences, timeouts or cache state may change wording or diagnostics. Visual screening can also affect eligibility.
+
+Run sample mode before the scored batch in the same clean checkout to include the previous worked-example report. Agreement on comparison counts by status does not judge the meaning of every test. The evaluator separately checks design fields, timing, cost, arm coverage and a framing-specific regression. Worked answers never enter inference.
 
 ## How the decision works
 

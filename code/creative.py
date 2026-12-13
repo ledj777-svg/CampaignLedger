@@ -1,15 +1,19 @@
 """Make recommendations with source-attributed local visual observations."""
 
+from __future__ import annotations
+
+from pathlib import Path
+
 from edits import headline
 from screening import screen
 from vision import inspect
 
 
-def model_calls():
+def model_calls() -> int:
     return inspect.cache_info().misses
 
 
-def recommend(request_dict, evidence, allocations, dataset_path):
+def recommend(request_dict: dict, evidence: dict, allocations: list, dataset_path: Path) -> tuple:
     if any("media_reference" not in c for c in evidence["candidates"]):
         screen(request_dict, evidence, dataset_path)
     funded = {(a["ad_variant_id"], a["scope"]["scope_id"]) for a in allocations}
@@ -46,7 +50,13 @@ def recommend(request_dict, evidence, allocations, dataset_path):
             continue
         if not (paid or c["placement_review"] or peer or any(d["tests"] for d in c["deliveries"])):
             continue
-        action = "Keep the served creative and CTA." if paid else "Hold this version for this placement."
+        cue = c["ad"]["cta"] or "existing call to action"
+        market = c["scope"]["region"]
+        action = (
+            f"Run {aid} in {market} with its original {cue} cue."
+            if paid
+            else f"Leave {aid} unfunded in {market} pending evidence for {sid}."
+        )
         if c["creative_instruction"]:
             action = ("" if paid else "Hold. ") + c["creative_instruction"]
         if peer:
@@ -66,7 +76,7 @@ def recommend(request_dict, evidence, allocations, dataset_path):
         if paid and "wording change" in request_dict["question"]:
             action += f" For a future copy test try “{headline(c, request_dict, evidence)}”"
 
-        def display(metric):
+        def display(metric: dict) -> str:
             value = metric["value"]
             if value is None:
                 return metric["status"]
@@ -100,6 +110,8 @@ def recommend(request_dict, evidence, allocations, dataset_path):
         recs,
         refs,
         dict(
-            inspections=trace, model="CLIP ViT-B/32 + Tesseract eng LSTM", cumulative_calls=model_calls()
+            inspections=trace,
+            model="CLIP ViT-B/32 + Tesseract eng LSTM",
+            cumulative_calls=model_calls(),
         ),
     )

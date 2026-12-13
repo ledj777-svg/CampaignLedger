@@ -1,10 +1,13 @@
 """Route supporting analysis by semantic similarity, independent of budget authorization."""
 
+from __future__ import annotations
+
 import os
 import subprocess
 import tempfile
 from hashlib import sha256
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import onnxruntime as ort
@@ -31,7 +34,7 @@ FILES = {
 }
 
 
-def verified(name, manifest=FILES, repo="Xenova/all-MiniLM-L6-v2"):
+def verified(name: str, manifest: dict = FILES, repo: str = "Xenova/all-MiniLM-L6-v2") -> str:
     root = Path(os.getenv("CAMPAIGN_MODELS", Path.home() / ".cache/campaignledger"))
     root.mkdir(exist_ok=True, parents=True)
     path = root / name
@@ -64,7 +67,7 @@ def verified(name, manifest=FILES, repo="Xenova/all-MiniLM-L6-v2"):
     return str(path)
 
 
-def routes(requests, snapshots):
+def routes(requests: list, snapshots: list) -> tuple:
     tokenizer = Tokenizer.from_file(verified("tokenizer.json"))
     tokenizer.enable_padding()
     tokenizer.enable_truncation(max_length=256)
@@ -77,7 +80,7 @@ def routes(requests, snapshots):
     peer_rows = {}
     indexes = {}
 
-    def position(text):
+    def position(text: str) -> int:
         if text not in indexes:
             indexes[text] = len(texts)
             texts.append(text)
@@ -120,7 +123,7 @@ def routes(requests, snapshots):
     return routes, len(vectors), sum(counts)
 
 
-def explain(r, ev, route, allocations, comparisons):
+def explain(r: dict, ev: dict, route: dict, allocations: list, comparisons: Any) -> str:
     cs = [c for c in ev["candidates"] if c["eligible"]]
     paid = {(a["ad_variant_id"], a["scope"]["scope_id"]) for a in allocations}
     chosen = [c for c in cs if (c["ad_id"], c["scope_id"]) in paid]
@@ -199,7 +202,7 @@ def explain(r, ev, route, allocations, comparisons):
     return " ".join(options[k] for k in route["diagnostics"])
 
 
-def contrast(r, ev, allocations):
+def contrast(r: dict, ev: dict, allocations: list) -> str:
     """Explain the closest within-placement alternative in units a buyer can verify."""
     if not allocations or r["objective"] != "cost_per_outcome":
         return ""

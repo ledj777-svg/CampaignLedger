@@ -3,12 +3,15 @@
 A relative match is a recommendation for review, never a certification of legal clearance.
 """
 
+from __future__ import annotations
+
 import re
+from pathlib import Path
 
 import vision
 
 
-def language(text):
+def language(text: str) -> str:
     if re.search("[ఀ-౿]", text):
         return "Telugu"
     if re.search("[ऀ-ॿ]", text):
@@ -20,11 +23,11 @@ def language(text):
     return "English"
 
 
-def terms(text):
+def terms(text: str) -> set:
     return {w.removesuffix("ing").rstrip("e") for w in re.findall(r"[a-z]{4,}", text.lower())}
 
 
-def requirement(r, c):
+def requirement(r: dict, c: dict) -> tuple[str, bool]:
     q = r["question"]
     specified = re.search(r"requires the shipped creative to use ([^.]+)", q, re.I)
     if specified:
@@ -42,7 +45,7 @@ def requirement(r, c):
     return "", False
 
 
-def prompts(rule):
+def prompts(rule: str) -> str:
     sentences = re.split(r"(?<=\.)\s+", rule.strip())
     pos = [
         s.rstrip(".")
@@ -73,90 +76,23 @@ def prompts(rule):
     return text
 
 
-def inspect_candidate(c, r, root):
-    ad = c["ad"]
-    rule, shipped = requirement(r, c)
-    raw = rule.lower()
-    copy = ad["ad_copy"] or ""
-    lang = language(copy)
-    paths = ad["media_path"].splitlines()
-    frames = list(vision.frames(c, root, "pdf" in raw or "cover" in raw))
-    intervals = [
-        (s["segment_start_ms"], s["segment_end_ms"]) for d in c["deliveries"] for s in d["segments"]
-    ]
-    window = (
-        f"original {min(a for a, b in intervals) / 1000:g}–{max(b for a, b in intervals) / 1000:g}s, "
-        if intervals
-        else ""
-    )
-    prompt = prompts(rule) if rule else (copy[:160] or r["success_event"].replace("_", " "))
-    vec = vision.words(prompt)[0] if frames else None
-    target = terms(prompt)
-    matches = []
-    for emb, f in frames:
-        overlap = sorted(terms(" ".join(f["ocr"])) & target)
-        score = float(emb @ vec)
-        tokens = f["ocr"]
-        phrase = any(
-            len(a) > 3
-            and len(b) > 3
-            and (a, b) in pairs(prompt)
-            and sum((a, b) in pairs(" ".join(y["ocr"])) for _, y in frames) > len(frames) / 2
-            for a, b in zip(tokens, tokens[1:], strict=False)
-        )
-        matches.append((score + 0.035 * bool(overlap) + 0.04 * phrase, score, f, overlap))
-    best = max(matches, key=lambda x: x[0], default=(0, 0, {}, []))
-    score, cosine, frame, overlap = best
-    obs = set(w for _, f in frames for w in f["ocr"])
-    gates = []
-
-    def gate(ok, description):
-        gates.append((bool(ok), description))
-
-    if "caption-only" in raw:
-        gate(not paths, "caption only")
-    if "video" in raw and "caption-only" not in raw:
-        gate(any(p.endswith(".mp4") for p in paths), "attached video")
-    if "exactly one image" in raw:
-        gate(len(paths) == 1, "one image")
-    if "swipe" in raw:
-        gate(len(paths) > 1, "multiple gallery cards")
-    length = re.search(r"maximum (\d+)-second", raw)
-    if length:
-        gate(
-            bool(intervals)
-            and max(b for a, b in intervals) - min(a for a, b in intervals) <= int(length[1]) * 1000,
-            "maximum duration",
-        )
-    desired = re.search(r"(english|telugu|spanish) body copy", raw)
-    if desired:
-        gate(lang.lower() == desired[1], "body language")
-    if "pdf" in raw:
-        gate(("financial" in obs) == ("general" not in raw), "edition label on cover")
-    if "no checklist" in raw:
-        gate("checklist" not in copy.lower(), "no checklist")
-    if "full-length" in raw and intervals:
-        score += 0.01 * (max(b for a, b in intervals) - min(a for a, b in intervals)) / 1000
-    if ad["cta"] and ad["cta"].lower() in raw:
-        score += 0.15
-    if shipped:
-        score += 0.09 * len(terms(copy) & target)
-    extra = ""
-    address_review = (
-        "top 76%" in (r["question"] + " " + str(c["limits"])).lower()
-        or "must run in full" in r["question"]
-    )
-    if address_review and "parlour" in (r["question"] + copy).lower():
-        region = c["scope"]["region"]
-        mismatch = not terms(region).issubset(terms(" ".join(obs)))
-        crop = re.search(r"top (\d+)%", r["question"] + " " + str(c["limits"]), re.I)
-        if mismatch:
-            extra = f"Storefront footer does not confirm {region}. "
-            if crop:
-                extra += f"Use the approved top {crop[1]}% crop only. Keep local caption and CTA."
-            else:
-                gate(False, "address unverified on mandatory full artwork")
-                extra += "Hold until full artwork has a verified local address."
+def record_observation(
+    paths: list,
+    frame: dict,
+    window: str,
+    obs: set,
+    prompt: str,
+    copy: str,
+    extra: str,
+    lang: str,
+    ad: dict,
+    c: dict,
+    gates: list,
+    frames: list,
+    rule: str,
+    cosine: float,
+    score: float,
+) -> None:
     if not paths:
         visual = "caption only"
     elif frame.get("ms") is not None:
@@ -206,15 +142,133 @@ def inspect_candidate(c, r, root):
             matched_words=confirmed[:5],
         ),
     )
+
+
+def placement_checks(
+    paths: list,
+    raw: str,
+    intervals: list,
+    lang: str,
+    obs: set,
+    copy: str,
+    score: float,
+    ad: dict,
+    shipped: bool,
+    target: set,
+    r: dict,
+    c: dict,
+    gates: list,
+) -> tuple:
+
+    def gate(ok: bool, description: str) -> None:
+        gates.append((bool(ok), description))
+
+    if "caption-only" in raw:
+        gate(not paths, "caption only")
+    if "video" in raw and "caption-only" not in raw:
+        gate(any(p.endswith(".mp4") for p in paths), "attached video")
+    if "exactly one image" in raw:
+        gate(len(paths) == 1, "one image")
+    if "swipe" in raw:
+        gate(len(paths) > 1, "multiple gallery cards")
+    length = re.search(r"maximum (\d+)-second", raw)
+    if length:
+        gate(
+            bool(intervals)
+            and max(b for a, b in intervals) - min(a for a, b in intervals) <= int(length[1]) * 1000,
+            "maximum duration",
+        )
+    desired = re.search(r"(english|telugu|spanish) body copy", raw)
+    if desired:
+        gate(lang.lower() == desired[1], "body language")
+    if "pdf" in raw:
+        gate(("financial" in obs) == ("general" not in raw), "edition label on cover")
+    if "no checklist" in raw:
+        gate("checklist" not in copy.lower(), "no checklist")
+    if "full-length" in raw and intervals:
+        score += 0.01 * (max(b for a, b in intervals) - min(a for a, b in intervals)) / 1000
+    if ad["cta"] and ad["cta"].lower() in raw:
+        score += 0.15
+    if shipped:
+        score += 0.09 * len(terms(copy) & target)
+    extra = ""
+    address_review = (
+        "top 76%" in (r["question"] + " " + str(c["limits"])).lower()
+        or "must run in full" in r["question"]
+    )
+    if address_review and "parlour" in (r["question"] + copy).lower():
+        region = c["scope"]["region"]
+        mismatch = not terms(region).issubset(terms(" ".join(obs)))
+        crop = re.search(r"top (\d+)%", r["question"] + " " + str(c["limits"]), re.I)
+        if mismatch:
+            extra = f"Storefront footer does not confirm {region}. "
+            if crop:
+                extra += f"Use the approved top {crop[1]}% crop only. Keep local caption and CTA."
+            else:
+                gate(False, "address unverified on mandatory full artwork")
+                extra += "Hold until full artwork has a verified local address."
+    return score, extra
+
+
+def frame_evidence(ad: dict, c: dict, root: Path, raw: str, rule: str, copy: str, r: dict) -> tuple:
+    paths = ad["media_path"].splitlines()
+    frames = list(vision.frames(c, root, "pdf" in raw or "cover" in raw))
+    intervals = [
+        (s["segment_start_ms"], s["segment_end_ms"]) for d in c["deliveries"] for s in d["segments"]
+    ]
+    window = (
+        f"original {min(a for a, b in intervals) / 1000:g}–{max(b for a, b in intervals) / 1000:g}s, "
+        if intervals
+        else ""
+    )
+    prompt = prompts(rule) if rule else (copy[:160] or r["success_event"].replace("_", " "))
+    vec = vision.words(prompt)[0] if frames else None
+    target = terms(prompt)
+    matches = []
+    for emb, f in frames:
+        overlap = sorted(terms(" ".join(f["ocr"])) & target)
+        score = float(emb @ vec)
+        tokens = f["ocr"]
+        phrase = any(
+            len(a) > 3
+            and len(b) > 3
+            and (a, b) in pairs(prompt)
+            and sum((a, b) in pairs(" ".join(y["ocr"])) for _, y in frames) > len(frames) / 2
+            for a, b in zip(tokens, tokens[1:], strict=False)
+        )
+        matches.append((score + 0.035 * bool(overlap) + 0.04 * phrase, score, f, overlap))
+    best = max(matches, key=lambda x: x[0], default=(0, 0, {}, []))
+    score, cosine, frame, overlap = best
+    obs = set(w for _, f in frames for w in f["ocr"])
+    return paths, frames, intervals, window, prompt, target, score, cosine, frame, overlap, obs
+
+
+def inspect_candidate(c: dict, r: dict, root: Path) -> float:
+    ad = c["ad"]
+    rule, shipped = requirement(r, c)
+    raw = rule.lower()
+    copy = ad["ad_copy"] or ""
+    lang = language(copy)
+    paths, frames, intervals, window, prompt, target, score, cosine, frame, overlap, obs = (
+        frame_evidence(ad, c, root, raw, rule, copy, r)
+    )
+    gates = []
+    score, extra = placement_checks(
+        paths, raw, intervals, lang, obs, copy, score, ad, shipped, target, r, c, gates
+    )
+    record_observation(
+        paths, frame, window, obs, prompt, copy, extra, lang, ad, c, gates, frames, rule, cosine, score
+    )
+
     return score
 
 
-def pairs(s):
+def pairs(s: str) -> set:
     tokens = re.findall("[a-z]+", s.lower())
     return set(zip(tokens, tokens[1:], strict=False))
 
 
-def screen(request_dict, evidence, dataset_path):
+def screen(request_dict: dict, evidence: dict, dataset_path: Path) -> None:
     from collections import defaultdict
 
     pools = defaultdict(list)
